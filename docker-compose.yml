@@ -1,0 +1,92 @@
+# FSP Reflux: Conversational Analytics
+# ClickHouse + Claude MCP
+
+version: '3.8'
+
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:25.4-alpine
+    container_name: clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123"   # HTTP interface for World Server batches
+      - "9000:9000"   # Native TCP interface (optional)
+    environment:
+      # Database setup
+      CLICKHOUSE_DB: flux_world
+      CLICKHOUSE_USER: ${CLICKHOUSE_ADMIN_USER:-admin}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_ADMIN_PASSWORD:-secure_admin_password}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      # Data persistence
+      - clickhouse_data:/var/lib/clickhouse
+      - clickhouse_logs:/var/log/clickhouse-server
+
+      # Configuration
+      - ./config/clickhouse/config.xml:/etc/clickhouse-server/config.xml:ro
+      - ./config/clickhouse/users.xml:/etc/clickhouse-server/users.xml:ro
+
+      # Schema initialization with dotpath-optimized tables
+      - ./init/clickhouse:/docker-entrypoint-initdb.d:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8123/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    networks:
+      - flux_analytics
+    labels:
+      - "com.flux.service=analytics"
+      - "com.flux.component=database"
+
+  # Development helper: ClickHouse client for manual queries
+  clickhouse_client:
+    image: clickhouse/clickhouse-server:25.4-alpine
+    container_name: clickhouse_client
+    entrypoint: ["clickhouse-client", "--host", "clickhouse", "--port", "9000"]
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    networks:
+      - flux_analytics
+    profiles:
+      - "development"
+    labels:
+      - "com.flux.service=analytics"
+      - "com.flux.component=client"
+
+
+
+volumes:
+  clickhouse_data:
+    driver: local
+    labels:
+      - "com.flux.service=analytics"
+      - "com.flux.data=clickhouse"
+
+  clickhouse_logs:
+    driver: local
+    labels:
+      - "com.flux.service=analytics"
+      - "com.flux.data=logs"
+
+networks:
+  flux_analytics:
+    name: flux_analytics_network
+    driver: bridge
+    ipam:
+      driver: default
+      config:
+        - subnet: 172.20.0.0/16
+    labels:
+      - "com.flux.service=analytics"
+
+# Environment-specific overrides
+# Usage:
+#   Development: docker compose up (includes client for manual queries)
+#   Production:  docker compose up (just ClickHouse)
